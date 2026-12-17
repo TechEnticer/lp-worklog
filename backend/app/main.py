@@ -1398,7 +1398,11 @@ async def send_to_jeff(
         f"Instructions: If the operator is reporting an observation, incident, stage update, or follow-up, "
         f"immediately apply it to the live LP Worklog via the API (or `/home/steve/.local/bin/lp-worklog`) "
         f"with operator='{op}' and source='web', then reply concisely confirming the exact incident ID and stage. "
-        f"If they uploaded a label photo or asked a question (e.g. barcode/Auror check), handle it directly and reply concisely."
+        f"If they uploaded a label photo or asked a question (e.g. barcode/Auror check), handle it directly and reply concisely.\n"
+        f"Language rule: If the operator writes in a non-English language (or mixed language), translate all details into "
+        f"clear English before saving any incident title, description, note, or update — never save non-English text into "
+        f"the LP Worklog database. When replying to a non-English message, you may reply in the operator's language while "
+        f"confirming the English incident ID/stage."
     )
 
     user_text = (
