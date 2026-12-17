@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: lp-worklog-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-lp_worklog}
+      POSTGRES_USER: ${POSTGRES_USER:-lp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lp_secret_change_me}
+    volumes:
+      - lp_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lp_user} -d ${POSTGRES_DB:-lp_worklog}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lp-worklog-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${APP_PORT:-8780}:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lp_user}:${POSTGRES_PASSWORD:-lp_secret_change_me}@db:5432/${POSTGRES_DB:-lp_worklog}
+      STORE_NAME: ${STORE_NAME:-David Jones Chadstone}
+      STORE_CODE: ${STORE_CODE:-3206}
+      TIMEZONE: ${TIMEZONE:-Australia/Melbourne}
+      FLOORS: ${FLOORS:-L1,G,LG}
+      OPERATORS: ${OPERATORS:-Steve,Kevin,Anil,Majid,Muhammad,Security}
+      SHARED_PASSWORD: ${SHARED_PASSWORD:-changeme-lp-office}
+      SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret}
+      API_KEY: ${API_KEY:-dev-api-key}
+      HERMES_API_URL: ${HERMES_API_URL:-http://host.docker.internal:8642/v1}
+      HERMES_API_KEY: ${HERMES_API_KEY:-}
+      HERMES_MODEL: ${HERMES_MODEL:-hermes-agent}
+      LP_WORKLOG_SELF_URL: ${LP_WORKLOG_SELF_URL:-http://127.0.0.1:8780}
+      UPLOAD_DIR: /app/uploads
+      BACKUP_DIR: /app/backups
+    volumes:
+      - ./uploads:/app/uploads
+      - ./backups:/app/backups
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  lp_pgdata:
