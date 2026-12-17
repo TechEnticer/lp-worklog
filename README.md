@@ -20,7 +20,7 @@ A containerized Loss Prevention shift logging and incident intelligence board bu
 
 ## Quick Start (Docker Compose)
 
-1. Copy the example environment file and configure store/secret values:
+1. Copy the example environment file and configure store/secret values (see `.env.example` for full inline documentation of every variable):
    ```bash
    cp .env.example .env
    ```
@@ -30,6 +30,8 @@ A containerized Loss Prevention shift logging and incident intelligence board bu
    - `API_KEY` — Bearer token for CLI / automation scripts
    - `POSTGRES_PASSWORD` — database password
    - `STORE_NAME`, `STORE_CODE`, `TIMEZONE`, `FLOORS`, `OPERATORS`
+
+   > **Hermes / "Ask Jeff" is optional:** Leaving `HERMES_API_KEY` blank disables the Ask Jeff drawer and runs the entire Work Log board standalone. If enabling Ask Jeff on a local or remote Hermes host, set `HERMES_API_URL`, `HERMES_API_KEY`, and `LP_WORKLOG_SELF_URL` as documented in `.env.example`.
 
 2. Build and start the stack:
    ```bash
