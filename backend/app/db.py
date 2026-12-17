@@ -115,6 +115,17 @@ def init_schema() -> None:
 
                         CREATE INDEX IF NOT EXISTS idx_operator_presence_last_seen
                             ON operator_presence(last_seen_at DESC);
+
+                        CREATE TABLE IF NOT EXISTS jeff_sessions (
+                            shift_date DATE NOT NULL,
+                            operator_key TEXT NOT NULL,
+                            operator_label TEXT NOT NULL DEFAULT '',
+                            hermes_session_id TEXT NOT NULL,
+                            hermes_session_key TEXT NOT NULL,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            PRIMARY KEY (shift_date, operator_key)
+                        );
                         """
                     )
 

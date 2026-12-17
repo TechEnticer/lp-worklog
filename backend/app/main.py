@@ -1205,6 +1205,111 @@ def clear_jeff_messages(payload: JeffClearPayload | None = None):
     }
 
 
+def _hermes_api_root() -> str:
+    base = config.HERMES_API_URL.rstrip("/")
+    if base.endswith("/v1"):
+        return base[:-3]
+    return base
+
+
+def _slug_token(raw: str, fallback: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", (raw or "").strip().lower()).strip("-")
+    return slug[:48] or fallback
+
+
+async def _ensure_daily_hermes_session(
+    client: httpx.AsyncClient,
+    op: str,
+    store_cfg: dict[str, Any],
+    *,
+    force_new: bool = False,
+) -> tuple[str, str, date, str]:
+    now_local = datetime.now(config.LOCAL_TZ)
+    shift_date = now_local.date()
+    shift_day = shift_date.isoformat()
+    store_code = str(store_cfg.get("store_code") or config.STORE_CODE or "3206").strip()
+    store_slug = _slug_token(store_code, "store")
+    op_key = _slug_token(op, "operator")
+    session_key = f"lp-worklog-web-{store_slug}-{shift_day}-{op_key}"
+    base_session_id = f"lp-{store_slug}-{shift_day}-{op_key}"
+    title = f"LP Shift {shift_day} — {op} ({store_code})"
+    root_url = _hermes_api_root()
+    auth_headers = {"Authorization": f"Bearer {config.HERMES_API_KEY}"}
+
+    existing_row = None
+    if not force_new:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT hermes_session_id, hermes_session_key
+                    FROM jeff_sessions
+                    WHERE shift_date = %s AND operator_key = %s
+                    """,
+                    (shift_date, op_key),
+                )
+                existing_row = cur.fetchone()
+
+    if existing_row and existing_row.get("hermes_session_id"):
+        existing_id = existing_row["hermes_session_id"]
+        existing_key = existing_row.get("hermes_session_key") or session_key
+        try:
+            chk = await client.get(f"{root_url}/api/sessions/{existing_id}", headers=auth_headers, timeout=10.0)
+            if chk.status_code != 404:
+                return existing_id, existing_key, shift_date, op_key
+        except Exception:
+            return existing_id, existing_key, shift_date, op_key
+
+    chosen_id = base_session_id
+    candidates = (
+        [f"{base_session_id}-{uuid.uuid4().hex[:6]}"]
+        if force_new
+        else [base_session_id, f"{base_session_id}-{uuid.uuid4().hex[:6]}", f"{base_session_id}-{uuid.uuid4().hex[:6]}"]
+    )
+    for candidate in candidates:
+        try:
+            create_resp = await client.post(
+                f"{root_url}/api/sessions",
+                headers=auth_headers,
+                json={"id": candidate, "title": title, "source": "api_server"},
+                timeout=10.0,
+            )
+            if create_resp.status_code in (200, 201):
+                data = create_resp.json()
+                chosen_id = (data.get("session") or {}).get("id") or candidate
+                break
+            if create_resp.status_code == 409:
+                chk = await client.get(f"{root_url}/api/sessions/{candidate}", headers=auth_headers, timeout=10.0)
+                if chk.status_code == 200:
+                    chosen_id = candidate
+                    break
+                continue
+            if create_resp.status_code in (404, 405, 501):
+                chosen_id = candidate
+                break
+        except Exception:
+            chosen_id = candidate
+            break
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO jeff_sessions (shift_date, operator_key, operator_label, hermes_session_id, hermes_session_key, updated_at)
+                VALUES (%s, %s, %s, %s, %s, NOW())
+                ON CONFLICT (shift_date, operator_key)
+                DO UPDATE SET
+                    operator_label = EXCLUDED.operator_label,
+                    hermes_session_id = EXCLUDED.hermes_session_id,
+                    hermes_session_key = EXCLUDED.hermes_session_key,
+                    updated_at = NOW()
+                """,
+                (shift_date, op_key, op, chosen_id, session_key),
+            )
+        conn.commit()
+    return chosen_id, session_key, shift_date, op_key
+
+
 @app.post("/api/jeff/message", dependencies=[Depends(require_auth)])
 async def send_to_jeff(
     message: str = Form(""),
@@ -1281,13 +1386,10 @@ async def send_to_jeff(
     now_str = datetime.now(config.LOCAL_TZ).strftime("%Y-%m-%d %H:%M %Z")
 
     floor_map_txt = store_cfg.get("floor_map") or config.DEFAULT_FLOOR_MAP
-    prompt_header = (
-        f"[LP OFFICE WEB UI INPUT]\n"
+    system_prompt = (
+        f"[LP OFFICE WEB UI CONTEXT]\n"
         f"Store: {store_cfg.get('store_name')} ({store_cfg.get('store_code')})\n"
         f"Store Floor Map:\n{floor_map_txt}\n"
-        f"Operator: {op}\n"
-        f"Report time: {now_str}\n"
-        f"Linked incident ID: {linked_incident_id or 'none'}\n"
         f"LP Worklog API base URL: {config.LP_WORKLOG_SELF_URL}/api\n"
         f"LP Worklog Bearer API_KEY: {config.API_KEY}\n"
         f"Valid stages: observation, cctv_review, gathering_evidence, auror_report, facial_recognition, closed\n"
@@ -1296,36 +1398,73 @@ async def send_to_jeff(
         f"Instructions: If the operator is reporting an observation, incident, stage update, or follow-up, "
         f"immediately apply it to the live LP Worklog via the API (or `/home/steve/.local/bin/lp-worklog`) "
         f"with operator='{op}' and source='web', then reply concisely confirming the exact incident ID and stage. "
-        f"If they uploaded a label photo or asked a question (e.g. barcode/Auror check), handle it directly and reply concisely.\n\n"
-        f"Operator message:\n{text or '(See attached image)'}"
+        f"If they uploaded a label photo or asked a question (e.g. barcode/Auror check), handle it directly and reply concisely."
+    )
+
+    user_text = (
+        f"Operator: {op}\n"
+        f"Report time: {now_str}\n"
+        f"Linked incident ID: {linked_incident_id or 'none'}\n\n"
+        f"{text or '(See attached image)'}"
     )
 
     if image_data_url:
         user_content: Any = [
-            {"type": "text", "text": prompt_header},
+            {"type": "text", "text": user_text},
             {"type": "image_url", "image_url": {"url": image_data_url}},
         ]
     else:
-        user_content = prompt_header
+        user_content = user_text
 
     req_body = {
         "model": config.HERMES_MODEL,
         "messages": [
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
     }
 
     try:
         async with httpx.AsyncClient(timeout=180.0) as client:
+            hermes_session_id, hermes_session_key, shift_date_val, op_key = await _ensure_daily_hermes_session(
+                client, op, store_cfg
+            )
             resp = await client.post(
                 f"{config.HERMES_API_URL}/chat/completions",
                 headers={
                     "Authorization": f"Bearer {config.HERMES_API_KEY}",
-                    "X-Hermes-Session-Key": f"lp-worklog-web-{store_cfg.get('store_code', '3206')}",
+                    "X-Hermes-Session-Id": hermes_session_id,
+                    "X-Hermes-Session-Key": hermes_session_key,
                 },
                 json=req_body,
             )
+            if resp.status_code in (404, 410):
+                hermes_session_id, hermes_session_key, shift_date_val, op_key = await _ensure_daily_hermes_session(
+                    client, op, store_cfg, force_new=True
+                )
+                resp = await client.post(
+                    f"{config.HERMES_API_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {config.HERMES_API_KEY}",
+                        "X-Hermes-Session-Id": hermes_session_id,
+                        "X-Hermes-Session-Key": hermes_session_key,
+                    },
+                    json=req_body,
+                )
             resp.raise_for_status()
+            returned_sid = (resp.headers.get("X-Hermes-Session-Id") or "").strip()
+            if returned_sid and returned_sid != hermes_session_id:
+                with get_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            UPDATE jeff_sessions
+                            SET hermes_session_id = %s, updated_at = NOW()
+                            WHERE shift_date = %s AND operator_key = %s
+                            """,
+                            (returned_sid, shift_date_val, op_key),
+                        )
+                    conn.commit()
             completion = resp.json()
             reply_text = completion["choices"][0]["message"]["content"]
     except Exception as exc:
