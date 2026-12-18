@@ -957,12 +957,13 @@ export default function App() {
     setSummaryText(res.summary)
   }, [boot?.authenticated, summaryDate])
 
-  const loadJeff = useCallback(async (overrideHistory) => {
+  const loadJeff = useCallback(async (overrideHistory, overrideOperator) => {
     if (!boot?.authenticated) return
     const showHist = typeof overrideHistory === 'boolean' ? overrideHistory : jeffShowHistory
-    const res = await api.listJeffMessages(showHist)
+    const activeOp = overrideOperator || operator
+    const res = await api.listJeffMessages(showHist, activeOp)
     setJeffMessages(res.messages || [])
-  }, [boot?.authenticated, jeffShowHistory])
+  }, [boot?.authenticated, jeffShowHistory, operator])
 
   async function handleClearJeff() {
     await api.clearJeffMessages(operator)
@@ -2102,6 +2103,9 @@ export default function App() {
               <div className="flex items-center gap-2 min-w-0">
                 <Bot className="h-4 w-4 text-primary shrink-0" />
                 <span className="font-semibold text-sm truncate">Jeff (LP Assistant)</span>
+                <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                  {operator}
+                </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {jeffLinkedId && (

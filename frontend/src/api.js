@@ -94,8 +94,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
     }),
-  listJeffMessages: (includePrevious = false) =>
-    req(`api/jeff/messages?include_previous=${includePrevious ? 'true' : 'false'}`),
+  listJeffMessages: (includePrevious = false, operator = 'Steve') =>
+    req(
+      `api/jeff/messages?include_previous=${includePrevious ? 'true' : 'false'}&operator=${encodeURIComponent(
+        operator || 'Steve',
+      )}`,
+    ),
   clearJeffMessages: (operator = 'Steve') =>
     req('api/jeff/clear', {
       method: 'POST',

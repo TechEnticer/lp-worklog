@@ -1105,8 +1105,8 @@ class JeffClearPayload(BaseModel):
     operator: str = "Steve"
 
 
-def _get_jeff_cleared_at(cur) -> datetime | None:
-    cur.execute("SELECT value FROM app_settings WHERE key = 'jeff_cleared_at'")
+def _get_jeff_cleared_at(cur, op_key: str) -> datetime | None:
+    cur.execute("SELECT value FROM app_settings WHERE key = %s", (f"jeff_cleared_at:{op_key}",))
     row = cur.fetchone()
     if not row or not isinstance(row["value"], dict):
         return None
@@ -1123,15 +1123,17 @@ def _get_jeff_cleared_at(cur) -> datetime | None:
 
 
 @app.get("/api/jeff/messages", dependencies=[Depends(require_auth)])
-def list_jeff_messages(limit: int = 80, include_previous: bool = False):
+def list_jeff_messages(limit: int = 80, include_previous: bool = False, operator: str = "Steve"):
     safe_limit = max(1, min(limit, 200))
+    op = operator.strip() or "Steve"
+    op_key = _slug_token(op, "operator")
     now_local = datetime.now(config.LOCAL_TZ)
     today_date = now_local.date()
     start_of_today_utc = datetime.combine(today_date, dt_time.min, tzinfo=config.LOCAL_TZ).astimezone(timezone.utc)
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cleared_at_utc = _get_jeff_cleared_at(cur)
+            cleared_at_utc = _get_jeff_cleared_at(cur, op_key)
             cleared_today = bool(
                 cleared_at_utc is not None and cleared_at_utc.astimezone(config.LOCAL_TZ).date() == today_date
             )
@@ -1140,12 +1142,13 @@ def list_jeff_messages(limit: int = 80, include_previous: bool = False):
                     """
                     SELECT * FROM (
                         SELECT * FROM jeff_messages
+                        WHERE LOWER(TRIM(operator)) = LOWER(%s)
                         ORDER BY created_at DESC, id DESC
                         LIMIT %s
                     ) sub
                     ORDER BY created_at ASC, id ASC
                     """,
-                    (safe_limit,),
+                    (op, safe_limit),
                 )
             else:
                 cutoff = start_of_today_utc
@@ -1155,17 +1158,19 @@ def list_jeff_messages(limit: int = 80, include_previous: bool = False):
                     """
                     SELECT * FROM (
                         SELECT * FROM jeff_messages
-                        WHERE created_at > %s
+                        WHERE LOWER(TRIM(operator)) = LOWER(%s)
+                          AND created_at > %s
                         ORDER BY created_at DESC, id DESC
                         LIMIT %s
                     ) sub
                     ORDER BY created_at ASC, id ASC
                     """,
-                    (cutoff, safe_limit),
+                    (op, cutoff, safe_limit),
                 )
             rows = cur.fetchall()
     return {
         "today": today_date.isoformat(),
+        "operator": op,
         "include_previous": include_previous,
         "cleared_today": cleared_today,
         "messages": [
@@ -1186,6 +1191,7 @@ def list_jeff_messages(limit: int = 80, include_previous: bool = False):
 @app.post("/api/jeff/clear", dependencies=[Depends(require_auth)])
 def clear_jeff_messages(payload: JeffClearPayload | None = None):
     op = (payload.operator if payload else "Steve").strip() or "Steve"
+    op_key = _slug_token(op, "operator")
     now_utc = datetime.now(timezone.utc)
     val = {"cleared_at": now_utc.isoformat(), "cleared_by": op}
     with get_conn() as conn:
@@ -1193,10 +1199,10 @@ def clear_jeff_messages(payload: JeffClearPayload | None = None):
             cur.execute(
                 """
                 INSERT INTO app_settings (key, value, updated_at)
-                VALUES ('jeff_cleared_at', %s::jsonb, NOW())
+                VALUES (%s, %s::jsonb, NOW())
                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
                 """,
-                (json.dumps(val),),
+                (f"jeff_cleared_at:{op_key}", json.dumps(val)),
             )
         conn.commit()
     return {
